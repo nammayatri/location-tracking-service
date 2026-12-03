@@ -8,7 +8,10 @@
 
 use actix_web::{web, App, HttpServer};
 use location_tracking_service::{
-    common::{route::start_route_refresh_task, types::*, utils::read_dhall_config},
+    common::{
+        kms::decrypt_app_config_secrets, route::start_route_refresh_task, types::*,
+        utils::read_dhall_config,
+    },
     domain::api,
     drainer::run_drainer,
     environment::AppState,
@@ -38,10 +41,22 @@ use tracing_actix_web::TracingLogger;
 async fn start_server() -> std::io::Result<()> {
     let dhall_config_path = var("DHALL_CONFIG")
         .unwrap_or_else(|_| "./dhall-configs/dev/location_tracking_service.dhall".to_string());
-    let app_config = read_dhall_config(&dhall_config_path).unwrap_or_else(|err| {
+    let mut app_config = read_dhall_config(&dhall_config_path).unwrap_or_else(|err| {
         println!("Dhall Config Reading Error : {}", err);
         std::process::exit(1);
     });
+
+    // Secret values stored as `kms:<ciphertext>` in the config are decrypted before they are used.
+    match decrypt_app_config_secrets(&mut app_config).await {
+        Ok(decrypted) if !decrypted.is_empty() => {
+            println!("Decrypted KMS config values : {}", decrypted.join(", "))
+        }
+        Ok(_) => {}
+        Err(err) => {
+            println!("KMS Config Decryption Error : {}", err);
+            std::process::exit(1);
+        }
+    }
 
     let _guard = setup_tracing(app_config.logger_cfg);
 
