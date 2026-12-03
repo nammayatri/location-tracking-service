@@ -61,9 +61,11 @@ pub async fn decrypt_app_config_secrets(
 }
 
 #[cfg(test)]
+#[allow(clippy::unwrap_used)]
 mod tests {
     use super::*;
     use futures::executor::block_on;
+    use std::sync::atomic::{AtomicUsize, Ordering};
 
     /// A fake "KMS": `kms:<text>` decrypts to the text reversed, so no AWS is needed in tests.
     async fn reverse(value: String) -> Result<String, String> {
@@ -76,14 +78,15 @@ mod tests {
 
     #[test]
     fn plain_values_are_left_alone_and_nothing_is_called() {
+        let calls = AtomicUsize::new(0);
         let mut key = "plain-key".to_string();
-        let changed = block_on(decrypt_values(&mut [("key", &mut key)], |_| async {
-            panic!("a plain value must not be decrypted");
-            #[allow(unreachable_code)]
-            Ok::<String, String>(String::new())
+        let changed = block_on(decrypt_values(&mut [("key", &mut key)], |value| {
+            calls.fetch_add(1, Ordering::SeqCst);
+            async move { Ok::<String, String>(value) }
         }))
         .unwrap();
         assert!(changed.is_empty());
+        assert_eq!(calls.load(Ordering::SeqCst), 0);
         assert_eq!(key, "plain-key");
     }
 
