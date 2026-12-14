@@ -922,12 +922,16 @@ pub async fn get_queue_drivers(
     let drivers = scores
         .into_iter()
         .enumerate()
-        .filter_map(|(idx, (member, _score))| {
+        .filter_map(|(idx, (member, score))| {
             serde_json::from_str::<String>(&member)
                 .ok()
                 .map(|id| QueueDriverEntry {
                     driver_id: DriverId(id),
                     queue_position: (idx as u64) + 1,
+                    queue_entry_time: chrono::DateTime::<chrono::Utc>::from_timestamp(
+                        score as i64,
+                        0,
+                    ),
                 })
         })
         .collect::<Vec<_>>();

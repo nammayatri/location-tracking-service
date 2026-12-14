@@ -5,6 +5,7 @@
     or FITNESS FOR A PARTICULAR PURPOSE. See the GNU Affero General Public License for more details. You should have received a copy of
     the GNU Affero General Public License along with this program. If not, see <https://www.gnu.org/licenses/>.
 */
+use chrono::{DateTime, Utc};
 use serde::{de, Deserialize, Deserializer, Serialize};
 use shared::tools::logger::*;
 use std::str::FromStr;
@@ -236,6 +237,8 @@ pub struct DriverQueueHistoryResponse {
 pub struct QueueDriverEntry {
     pub driver_id: DriverId,
     pub queue_position: u64, // 1-indexed
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub queue_entry_time: Option<DateTime<Utc>>,
 }
 
 /// Response for GET /internal/special-locations/{special_location_id}/queue/{vehicle_type}/drivers
