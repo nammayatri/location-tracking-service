@@ -866,6 +866,13 @@ pub async fn run_drainer(
                                         vehicle_type: vehicle_type.to_string(),
                                         timestamp: server_timestamp.timestamp() as f64,
                                     });
+                                } else {
+                                    info!(tag = "[Queue Zone No Match]", driver_id = %driver_id, special_location_id = %entry.id.0, "In a zone without a queue, pushing PossibleExit");
+                                    queue_actions.push(QueueAction::PossibleExit {
+                                        merchant_id: merchant_id.0.clone(),
+                                        driver_id: driver_id.clone(),
+                                        timestamp: server_timestamp.timestamp() as f64,
+                                    });
                                 }
                                 !entry.is_open_market_enabled
                             } else if enable_queue_cache_empty_guard && city_entry_count == 0 {
