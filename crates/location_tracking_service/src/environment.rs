@@ -138,6 +138,18 @@ pub struct AppConfig {
     /// forward driver location updates to the owning cloud.
     #[serde(default)]
     pub cloud_lts_url_mapping: Option<HashMap<String, String>>,
+    /// Per-day driver online-time tracking. Absent => not tracked.
+    #[serde(default)]
+    pub driver_online_time: Option<DriverOnlineTimeConfig>,
+}
+
+#[derive(Debug, Deserialize, Clone, Copy)]
+pub struct DriverOnlineTimeConfig {
+    /// Longest gap between two pings that still counts as continuous online time.
+    pub max_ping_gap_secs: u32,
+    pub expiry_secs: u32,
+    /// Offset of the driver's local day from UTC, e.g. 330 for IST.
+    pub utc_offset_mins: i32,
 }
 
 fn default_queue_expiry() -> u64 {
@@ -302,6 +314,7 @@ pub struct AppState {
     pub special_location_entry_ts_ttl_sec: u64,
     pub cloud_type: CloudType,
     pub cloud_lts_url_mapping: HashMap<CloudType, Url>,
+    pub driver_online_time: Option<DriverOnlineTimeConfig>,
     /// Long-lived HTTP client for cross-cloud forwards. Built once at startup
     /// so forwards reuse pooled connections instead of paying a client build
     /// plus TCP/TLS handshake on every driver ping (reqwest::Client is a
@@ -648,6 +661,7 @@ impl AppState {
             special_location_entry_ts_ttl_sec: app_config.special_location_entry_ts_ttl_sec,
             cloud_type,
             cloud_lts_url_mapping,
+            driver_online_time: app_config.driver_online_time,
             // Pool settings mirror the ERSS provider client. pool_idle_timeout
             // stays below typical LB idle timeouts (~60s) so a forward never
             // picks up a connection the peer's load balancer already closed.
