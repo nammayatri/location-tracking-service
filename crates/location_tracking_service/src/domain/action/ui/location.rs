@@ -1050,6 +1050,24 @@ async fn process_driver_locations(
         TimeStamp(latest_driver_location_ts)
     };
 
+    if let Some(config) = &data.driver_online_time {
+        if let Err(err) = record_driver_online_time(
+            &data.redis,
+            &merchant_id,
+            &driver_id,
+            &latest_driver_location_ts,
+            &driver_mode,
+            config,
+        )
+        .await
+        {
+            warn!(
+                tag = "[Driver Online Time]",
+                "Failed to record for {driver_id:?}: {err:?}"
+            );
+        }
+    }
+
     let base_vehicle_type = get_base_vehicle_type(&vehicle_type);
 
     let route = if let Some(RideInfo::Bus { route_code, .. }) = driver_ride_info.as_ref() {

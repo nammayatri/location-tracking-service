@@ -7,11 +7,12 @@
 */
 use crate::common::types::*;
 use crate::domain::types::ui::location::PersonType;
+use crate::environment::DriverOnlineTimeConfig;
 use crate::outbound::types::LocationUpdate;
 use crate::redis::keys::*;
 use crate::tools::error::AppError;
 use chrono::{DateTime, NaiveDateTime, Utc};
-use fred::prelude::{KeysInterface, ListInterface, SortedSetsInterface};
+use fred::prelude::{KeysInterface, ListInterface, LuaInterface, SortedSetsInterface};
 use fred::types::{Expiration, GeoPosition, GeoUnit, RedisValue, SetOptions, SortOrder};
 use futures::Future;
 use rustc_hash::FxHashSet;
@@ -2148,6 +2149,75 @@ pub async fn get_shared_cab_standby_plate(
             .map_err(|err| AppError::InternalError(err.to_string()))?;
     }
     Ok(data.and_then(shared_cab_standby_plate))
+}
+
+/// KEYS[1] = day hash. ARGV = ping_ts, is_online (1/0), max_ping_gap_secs, expiry_secs,
+/// utc_offset_secs. A counted gap is also split at local hour boundaries into the `hours` field,
+/// a JSON array of 24 seconds counts indexed by local hour.
+/// Both pings of a counted gap are in the same day's key, so a gap never crosses midnight.
+/// Returns the day's online seconds.
+const RECORD_DRIVER_ONLINE_TIME_LUA: &str = r#"
+local key = KEYS[1]
+local ts = tonumber(ARGV[1])
+local offset = tonumber(ARGV[5])
+local last = tonumber(redis.call('HGET', key, 'last_updated_at'))
+if last == nil or ts > last then
+    if last ~= nil and ts - last <= tonumber(ARGV[3]) then
+        redis.call('HINCRBY', key, 'online_secs', ts - last)
+        local raw = redis.call('HGET', key, 'hours')
+        local hours = raw and cjson.decode(raw) or {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}
+        local from = last
+        while from < ts do
+            local local_hour = math.floor((from + offset) / 3600)
+            local to = math.min(ts, (local_hour + 1) * 3600 - offset)
+            local slot = local_hour % 24 + 1
+            hours[slot] = hours[slot] + to - from
+            from = to
+        end
+        redis.call('HSET', key, 'hours', cjson.encode(hours))
+    end
+    if ARGV[2] == '1' then
+        redis.call('HSET', key, 'last_updated_at', ts)
+    else
+        redis.call('HDEL', key, 'last_updated_at')
+    end
+    redis.call('EXPIRE', key, tonumber(ARGV[4]))
+end
+return tonumber(redis.call('HGET', key, 'online_secs')) or 0
+"#;
+
+/// Adds the time since the driver's previous ONLINE ping to the day's online
+/// seconds when the gap is at most `max_ping_gap_secs`; a longer gap means the
+/// driver dropped off and is not counted. An OFFLINE ping counts the time up to
+/// itself and closes the session, so the next ONLINE ping starts afresh.
+/// Pings older than the last counted one are ignored. SILENT counts as online.
+/// Counted time is also bucketed per local hour (the `hours` array) for hour-aligned time bounds.
+pub async fn record_driver_online_time(
+    redis: &RedisConnectionPool,
+    merchant_id: &MerchantId,
+    driver_id: &DriverId,
+    ping_ts: &TimeStamp,
+    driver_mode: &DriverMode,
+    config: &DriverOnlineTimeConfig,
+) -> Result<i64, AppError> {
+    let local_ts = ping_ts.inner() + chrono::Duration::minutes(i64::from(config.utc_offset_mins));
+    let key = driver_online_time_key(merchant_id, driver_id, &local_ts.date_naive());
+    let is_online = !matches!(driver_mode, DriverMode::OFFLINE);
+    redis
+        .writer_pool
+        .eval(
+            RECORD_DRIVER_ONLINE_TIME_LUA,
+            key,
+            vec![
+                ping_ts.inner().timestamp(),
+                i64::from(is_online),
+                i64::from(config.max_ping_gap_secs),
+                i64::from(config.expiry_secs),
+                i64::from(config.utc_offset_mins) * 60,
+            ],
+        )
+        .await
+        .map_err(|err| AppError::InternalError(err.to_string()))
 }
 
 #[cfg(test)]
