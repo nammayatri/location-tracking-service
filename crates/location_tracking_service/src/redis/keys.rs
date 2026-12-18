@@ -7,6 +7,7 @@
 */
 use crate::common::types::*;
 use crate::domain::types::ui::location::PersonType;
+use chrono::NaiveDate;
 
 /// Constructs a Redis key for associating a driver ID with an authentication token.
 ///
@@ -382,4 +383,18 @@ pub fn driver_queue_tracking_key(merchant_id: &str, driver_id: &str) -> String {
 ///     Bounded by a short TTL — observability only, not source-of-truth state.
 pub fn driver_queue_rank_history_key(merchant_id: &str, driver_id: &str) -> String {
     format!("lts:driver_queue_rank_hist:{}:{}", merchant_id, driver_id)
+}
+
+/// Per-day hash of a driver's online time: `online_secs`, per-local-hour buckets
+/// `h00`..`h23`, and `last_updated_at` (epoch secs of the last ONLINE ping).
+/// `date` is the driver's local day.
+pub fn driver_online_time_key(
+    MerchantId(merchant_id): &MerchantId,
+    DriverId(driver_id): &DriverId,
+    date: &NaiveDate,
+) -> String {
+    format!(
+        "lts:driver_online_time:{merchant_id}:{driver_id}:{}",
+        date.format("%Y-%m-%d")
+    )
 }

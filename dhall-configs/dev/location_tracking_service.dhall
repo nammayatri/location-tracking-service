@@ -545,5 +545,10 @@ in {
     cloud_type = Some "AWS",
     cloud_lts_url_mapping = Some (toMap {
       GCP = "http://localhost:8081"
-    })
+    }),
+    driver_online_time = Some {
+      max_ping_gap_secs = 600,
+      expiry_secs = 604800,
+      utc_offset_mins = +330
+    }
 }
