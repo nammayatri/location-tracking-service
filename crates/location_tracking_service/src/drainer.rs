@@ -160,7 +160,7 @@ async fn drain_queue_actions(
     let trackings = match trackings {
         Ok(t) => t,
         Err(e) => {
-            error!(tag = "[Queue Batch MGET]", error = %e);
+            error!(tag = "[Queue Batch MGET]", error = %e, detail = %e.message());
             return;
         }
     };
@@ -168,7 +168,7 @@ async fn drain_queue_actions(
     let last_ts_results = match last_ts_results {
         Ok(v) => v,
         Err(e) => {
-            error!(tag = "[Queue Batch Last TS MGET]", error = %e);
+            error!(tag = "[Queue Batch Last TS MGET]", error = %e, detail = %e.message());
             vec![None; actions.len()]
         }
     };
