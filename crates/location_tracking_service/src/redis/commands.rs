@@ -1715,6 +1715,15 @@ pub struct DriverQueueTracking {
     pub last_recorded_rank: Option<u64>,
 }
 
+fn parse_driver_queue_tracking(
+    value: serde_json::Value,
+) -> Result<DriverQueueTracking, serde_json::Error> {
+    match value {
+        serde_json::Value::String(encoded) => serde_json::from_str(&encoded),
+        value => serde_json::from_value(value),
+    }
+}
+
 /// TTL applied to the per-driver rank-history list on every event write.
 /// 24h gives operators a full day to inspect rank churn while debugging,
 /// at the cost of more per-key memory for large fleets.
@@ -1924,10 +1933,8 @@ pub async fn set_driver_queue_tracking(
     tracking: &DriverQueueTracking,
 ) -> Result<(), AppError> {
     let key = driver_queue_tracking_key(merchant_id, driver_id);
-    let value =
-        serde_json::to_string(tracking).map_err(|e| AppError::InternalError(e.to_string()))?;
     redis
-        .set_key_without_expiry(&key, value)
+        .set_key_without_expiry(&key, tracking)
         .await
         .map_err(|err| AppError::InternalError(err.to_string()))
 }
@@ -1939,18 +1946,13 @@ pub async fn get_driver_queue_tracking(
     driver_id: &str,
 ) -> Result<Option<DriverQueueTracking>, AppError> {
     let key = driver_queue_tracking_key(merchant_id, driver_id);
-    let raw: Option<String> = redis
-        .get_key::<String>(&key)
+    redis
+        .get_key::<serde_json::Value>(&key)
         .await
-        .map_err(|err| AppError::InternalError(err.to_string()))?;
-    match raw {
-        Some(s) => {
-            let tracking: DriverQueueTracking =
-                serde_json::from_str(&s).map_err(|e| AppError::InternalError(e.to_string()))?;
-            Ok(Some(tracking))
-        }
-        None => Ok(None),
-    }
+        .map_err(|err| AppError::InternalError(err.to_string()))?
+        .map(parse_driver_queue_tracking)
+        .transpose()
+        .map_err(|err| AppError::InternalError(err.to_string()))
 }
 
 /// Delete the driver queue tracking key.
@@ -1978,10 +1980,26 @@ pub async fn batch_get_driver_queue_trackings(
         .iter()
         .map(|(mid, did)| driver_queue_tracking_key(mid, did))
         .collect();
-    redis
-        .mget_keys::<DriverQueueTracking>(keys)
+    let values = redis
+        .mget_keys::<serde_json::Value>(keys)
         .await
-        .map_err(|err| AppError::InternalError(err.to_string()))
+        .map_err(|err| AppError::InternalError(err.to_string()))?;
+    Ok(values
+        .into_iter()
+        .zip(pairs)
+        .map(|(value, (merchant_id, driver_id))| {
+            parse_driver_queue_tracking(value?)
+                .map_err(|err| {
+                    error!(
+                        tag = "[Queue Tracking Parse]",
+                        merchant_id = %merchant_id,
+                        driver_id = %driver_id,
+                        error = %err,
+                    )
+                })
+                .ok()
+        })
+        .collect())
 }
 
 pub async fn batch_check_drivers_on_ride(
@@ -2451,5 +2469,41 @@ mod cohort_tag_tests {
             on_ride: Some(false),
         };
         assert!(!is_live_eligible(&data, "MAHILA_SHAKTI"));
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod driver_queue_tracking_tests {
+    use super::*;
+
+    fn tracking() -> DriverQueueTracking {
+        DriverQueueTracking {
+            special_location_id: "airport".to_string(),
+            vehicle_type: "SEDAN".to_string(),
+            consecutive_exit_pings: 1,
+            last_recorded_rank: None,
+        }
+    }
+
+    #[test]
+    fn parses_tracking_stored_as_object() {
+        let stored = serde_json::to_string(&tracking()).unwrap();
+        let value = serde_json::from_str(&stored).unwrap();
+        assert_eq!(parse_driver_queue_tracking(value).unwrap(), tracking());
+    }
+
+    #[test]
+    fn parses_tracking_stored_as_encoded_string() {
+        let encoded = serde_json::to_string(&tracking()).unwrap();
+        let stored = serde_json::to_string(&encoded).unwrap();
+        let value = serde_json::from_str(&stored).unwrap();
+        assert_eq!(parse_driver_queue_tracking(value).unwrap(), tracking());
+    }
+
+    #[test]
+    fn rejects_value_that_is_not_tracking() {
+        assert!(parse_driver_queue_tracking(serde_json::json!("not tracking")).is_err());
+        assert!(parse_driver_queue_tracking(serde_json::json!({"vehicle_type": "SEDAN"})).is_err());
     }
 }
