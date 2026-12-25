@@ -19,7 +19,21 @@ use rustc_hash::FxHashSet;
 use serde::{Deserialize, Serialize};
 use shared::redis::types::RedisConnectionPool;
 use std::collections::HashMap;
-use tracing::{error, info};
+use tracing::{error, info, warn};
+
+const LONG_TRIP_BUFFER_SECS: i64 = 2 * 24 * 60 * 60;
+
+/// Seconds a ride's keys should live: until 2 days after its expected end, never less than `redis_expiry`.
+pub fn ride_key_ttl(now_ts: i64, expected_end_ts: Option<i64>, redis_expiry: u32) -> u32 {
+    expected_end_ts
+        .map(|end_ts| {
+            end_ts
+                .saturating_add(LONG_TRIP_BUFFER_SECS)
+                .saturating_sub(now_ts)
+        })
+        .and_then(|ttl| u32::try_from(ttl).ok())
+        .map_or(redis_expiry, |ttl| ttl.max(redis_expiry))
+}
 
 /// Sets the ride details (i.e, rideId and rideStatus) to the Redis store.
 ///
@@ -34,6 +48,7 @@ use tracing::{error, info};
 /// * `ride_id` - The ID of the ride.
 /// * `ride_status` - The current status of the ride.
 /// * `ride_info` - Ride related details based on vehicle category.
+/// * `expected_end_ts` - Expected end of the ride in epoch seconds, if the backend sent one.
 ///
 /// # Returns
 /// * A Result indicating the success or failure of the operation.
@@ -46,11 +61,13 @@ pub async fn set_ride_details_for_driver(
     ride_id: RideId,
     ride_status: RideStatus,
     ride_info: Option<RideInfo>,
+    expected_end_ts: Option<i64>,
 ) -> Result<(), AppError> {
     let ride_details = RideDetails {
         ride_id,
         ride_status,
         ride_info: ride_info.clone(),
+        expected_end_ts,
     };
     redis
         .set_key(
@@ -142,6 +159,9 @@ pub async fn get_all_driver_ride_details(
 /// * Driver details specific to the ride.
 /// * Location details specific to the merchant and driver.
 ///
+/// The driver's keys are kept if they belong to another ride, e.g. when an upcoming booking is
+/// cancelled during a ride.
+///
 /// It is typically invoked after the completion or cancellation of a ride to remove any
 /// temporary data associated with that ride.
 ///
@@ -165,15 +185,30 @@ pub async fn ride_cleanup(
     ride_id: &RideId,
     ride_info: &Option<RideInfo>,
 ) -> Result<(), AppError> {
-    redis
-        .delete_keys(vec![
-            &on_ride_details_key(merchant_id, driver_id),
-            &on_ride_driver_details_key(ride_id),
-            &on_ride_loc_key(merchant_id, driver_id),
-            &on_pickup_loc_key(merchant_id, driver_id),
-        ])
-        .await
-        .map_err(|err| AppError::InternalError(err.to_string()))?;
+    let driver_is_on_another_ride = match get_ride_details(redis, driver_id, merchant_id).await {
+        Ok(ride_details) => ride_details.is_some_and(|details| details.ride_id != *ride_id),
+        Err(err) => {
+            warn!("Could not read ride details before cleanup: {:?}", err);
+            false
+        }
+    };
+
+    if driver_is_on_another_ride {
+        redis
+            .delete_key(&on_ride_driver_details_key(ride_id))
+            .await
+            .map_err(|err| AppError::InternalError(err.to_string()))?;
+    } else {
+        redis
+            .delete_keys(vec![
+                &on_ride_details_key(merchant_id, driver_id),
+                &on_ride_driver_details_key(ride_id),
+                &on_ride_loc_key(merchant_id, driver_id),
+                &on_pickup_loc_key(merchant_id, driver_id),
+            ])
+            .await
+            .map_err(|err| AppError::InternalError(err.to_string()))?;
+    }
 
     if let Some(RideInfo::Bus {
         route_code,
@@ -675,6 +710,18 @@ pub async fn set_driver_last_location_update(
         .map_err(|err| AppError::InternalError(err.to_string()))?;
 
     Ok(last_known_location)
+}
+
+/// Deletes the driver's waiting on-ride locations. The list is per driver, not per ride.
+pub async fn delete_on_ride_driver_locations(
+    redis: &RedisConnectionPool,
+    driver_id: &DriverId,
+    merchant_id: &MerchantId,
+) -> Result<(), AppError> {
+    redis
+        .delete_key(&on_ride_loc_key(merchant_id, driver_id))
+        .await
+        .map_err(|err| AppError::InternalError(err.to_string()))
 }
 
 /// Pushes a list of geographical locations to the end of a Redis list for a specific driver on a ride.
@@ -2236,6 +2283,48 @@ pub async fn record_driver_online_time(
         )
         .await
         .map_err(|err| AppError::InternalError(err.to_string()))
+}
+
+#[cfg(test)]
+mod ride_key_ttl_tests {
+    use super::*;
+
+    const DAY: u32 = 86400;
+    const NOW: i64 = 1_797_740_489; // 20 Dec, 09:51:29 IST
+
+    #[test]
+    fn a_ride_without_an_expected_end_keeps_the_default_expiry() {
+        assert_eq!(ride_key_ttl(NOW, None, DAY), DAY);
+    }
+
+    #[test]
+    fn a_long_trip_lives_until_two_days_after_its_expected_end() {
+        let two_days_away = NOW + 2 * i64::from(DAY);
+        assert_eq!(ride_key_ttl(NOW, Some(two_days_away), DAY), 4 * DAY);
+    }
+
+    #[test]
+    fn a_54_hour_round_trip_with_a_26_hour_gps_gap_stays_linked() {
+        let booked_return = NOW + 171_751; // 22 Dec, 09:34:00
+        let ride_end = NOW + 194_799; // 22 Dec, 15:58:08
+        let ttl = ride_key_ttl(NOW, Some(booked_return), DAY);
+        assert!(NOW + i64::from(ttl) > ride_end);
+    }
+
+    #[test]
+    fn a_late_edit_never_shortens_the_expiry_below_the_default() {
+        for days_past_expected_end in [1, 2, 3, 30] {
+            let expected_end = NOW - days_past_expected_end * i64::from(DAY);
+            assert_eq!(ride_key_ttl(NOW, Some(expected_end), DAY), DAY);
+        }
+    }
+
+    #[test]
+    fn an_impossible_expected_end_falls_back_to_the_default() {
+        assert_eq!(ride_key_ttl(NOW, Some(NOW * 1000), DAY), DAY);
+        assert_eq!(ride_key_ttl(NOW, Some(i64::MAX), DAY), DAY);
+        assert_eq!(ride_key_ttl(NOW, Some(i64::MIN), DAY), DAY);
+    }
 }
 
 #[cfg(test)]

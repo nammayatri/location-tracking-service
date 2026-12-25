@@ -30,6 +30,7 @@ pub async fn ride_create(
             ride_id.to_owned(),
             RideStatus::NEW,
             request_body.ride_info,
+            None,
         )
         .await?;
     }
@@ -48,14 +49,48 @@ pub async fn ride_start(
     data: Data<AppState>,
     request_body: RideStartRequest,
 ) -> Result<APISuccess, AppError> {
+    // The backend also calls this mid-ride when a booking is edited, and that must keep the waiting locations.
+    let is_already_started = matches!(
+        get_ride_details(&data.redis, &request_body.driver_id, &request_body.merchant_id).await,
+        Ok(Some(details)) if details.ride_id == ride_id && details.ride_status == RideStatus::INPROGRESS
+    );
+    if !is_already_started {
+        delete_on_ride_driver_locations(
+            &data.redis,
+            &request_body.driver_id,
+            &request_body.merchant_id,
+        )
+        .await?;
+    }
+
+    let ride_expiry = ride_key_ttl(
+        Utc::now().timestamp(),
+        request_body.expected_end_ts,
+        data.redis_expiry,
+    );
+
+    // Written only at assignment otherwise, so it could expire during a long trip.
+    if request_body.expected_end_ts.is_some() {
+        set_on_ride_driver_details(
+            &data.redis,
+            &ride_expiry,
+            &ride_id,
+            DriverDetails {
+                driver_id: request_body.driver_id.to_owned(),
+            },
+        )
+        .await?;
+    }
+
     set_ride_details_for_driver(
         &data.redis,
-        &data.redis_expiry,
+        &ride_expiry,
         &request_body.merchant_id,
         &request_body.driver_id,
         ride_id,
         RideStatus::INPROGRESS,
         request_body.ride_info,
+        request_body.expected_end_ts,
     )
     .await?;
 
@@ -219,6 +254,7 @@ pub async fn ride_details(
                 request_body.ride_id.to_owned(),
                 request_body.ride_status,
                 request_body.ride_info,
+                None,
             )
             .await?;
 

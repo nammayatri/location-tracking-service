@@ -1745,12 +1745,19 @@ async fn process_driver_locations(
                             all_tasks.push(Box::pin(bulk_location_update_dobpp));
                         } else {
                             let push_on_ride_driver_locations = async {
+                                let ride_expiry = ride_key_ttl(
+                                    Utc::now().timestamp(),
+                                    driver_ride_details
+                                        .as_ref()
+                                        .and_then(|ride_details| ride_details.expected_end_ts),
+                                    data.redis_expiry,
+                                );
                                 push_on_ride_driver_locations(
                                     &data.redis,
                                     &driver_id,
                                     &merchant_id,
                                     geo_entries,
-                                    &data.redis_expiry,
+                                    &ride_expiry,
                                 )
                                 .await?;
                                 Ok(())
@@ -2574,6 +2581,7 @@ mod bus_gps_update_tests {
             ride_id: RideId("r1".to_string()),
             ride_status: RideStatus::INPROGRESS,
             ride_info,
+            expected_end_ts: None,
         };
         assert!(is_shared_cab_run(&ride(Some(RideInfo::Bus {
             started_at: None,
