@@ -349,6 +349,8 @@ pub struct RideDetails {
     pub ride_status: RideStatus,
     #[serde(alias = "rideInfo")]
     pub ride_info: Option<RideInfo>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expected_end_ts: Option<i64>,
 }
 
 #[derive(Deserialize, Serialize, Clone, Debug, Eq, PartialEq)]
@@ -954,6 +956,27 @@ mod ride_info_tests {
             car["isManualArrival"] = is_manual_arrival.into();
         }
         serde_json::from_value(serde_json::json!({ "car": car })).unwrap()
+    }
+
+    #[test]
+    fn ride_details_stored_before_expected_end_existed_still_parse_and_stay_unchanged() {
+        let stored =
+            serde_json::json!({ "ride_id": "r1", "ride_status": "INPROGRESS", "ride_info": null });
+        let ride: RideDetails = serde_json::from_value(stored.clone()).unwrap();
+        assert_eq!(ride.expected_end_ts, None);
+        assert_eq!(serde_json::to_value(&ride).unwrap(), stored);
+    }
+
+    #[test]
+    fn ride_details_keep_the_expected_end() {
+        let ride = RideDetails {
+            ride_id: RideId("r1".to_string()),
+            ride_status: RideStatus::INPROGRESS,
+            ride_info: None,
+            expected_end_ts: Some(1_797_912_240),
+        };
+        let stored = serde_json::to_string(&ride).unwrap();
+        assert_eq!(serde_json::from_str::<RideDetails>(&stored).unwrap(), ride);
     }
 
     #[test]

@@ -26,6 +26,8 @@ pub struct RideStartRequest {
     pub merchant_id: MerchantId,
     pub driver_id: DriverId,
     pub ride_info: Option<RideInfo>,
+    /// Epoch seconds. Sent for trips that can outlast `redis_expiry`.
+    pub expected_end_ts: Option<i64>,
 }
 
 #[derive(Serialize, Debug)]
@@ -137,4 +139,22 @@ pub struct BroadcasterConfigRequest {
 pub struct ExternalReauthResponse {
     pub access_token: String,
     pub expires_at: i64,
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ride_start_reads_the_expected_end_only_when_sent() {
+        let mut body =
+            serde_json::json!({ "merchantId": "m1", "driverId": "d1", "rideInfo": null });
+        let without: RideStartRequest = serde_json::from_value(body.clone()).unwrap();
+        assert_eq!(without.expected_end_ts, None);
+
+        body["expectedEndTs"] = 1_797_912_240_i64.into();
+        let with: RideStartRequest = serde_json::from_value(body).unwrap();
+        assert_eq!(with.expected_end_ts, Some(1_797_912_240));
+    }
 }
